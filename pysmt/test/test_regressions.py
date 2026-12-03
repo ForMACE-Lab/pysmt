@@ -185,15 +185,18 @@ class TestRegressions(TestCase):
         x = Symbol("x", INT)
         y = Symbol("y", INT)
         f = Exists([x], Equals(y, Times(x, Int(2))))
-        with self.assertRaises(ConvertExpressionError):
-            qelim(f)
-
         try:
-            qelim(f)
+            res = qelim(f)
         except ConvertExpressionError as ex:
             # The modulus operator must be there
             self.assertTrue("%2" in str(ex.expression) or \
                             "int_mod_congr" in str(ex.expression))
+            return
+        # A solver that converts the modulus back (MathSAT, through
+        # integer division) must be right for the even values of y.
+        for k in range(-4, 5):
+            val = res.substitute({y: Int(k)}).simplify()
+            self.assertEqual(val.is_true(), k % 2 == 0, (k, res))
 
     @skipIfSolverNotAvailable("msat")
     def test_msat_partial_model(self):
@@ -658,6 +661,23 @@ class TestRegressions(TestCase):
         self.assertTrue(solver._destroyed)
         self.assertFalse(solver._term_cache)
         self.assertFalse(hasattr(solver, "converter"))
+
+    def test_int_div_smtlib_roundtrip(self):
+        # SMT-LIB writes integer division as "div" and real division as "/";
+        # printing "/" over Int is rejected by solvers that parse the output
+        # (e.g. cvc5's SyGuS interpolator).
+        x = Symbol("x", INT)
+        r, q = Symbol("r", REAL), Symbol("q", REAL)
+        f_int = Equals(Div(x, Int(2)), Int(3))
+        f_real = Equals(Div(r, q), Real(3))
+        for daggify in (False, True):
+            self.assertIn("(div x 2)", to_smtlib(f_int, daggify))
+            self.assertIn("(/ r q)", to_smtlib(f_real, daggify))
+        for f in (f_int, f_real):
+            script = ("(declare-fun x () Int)(declare-fun r () Real)"
+                      "(declare-fun q () Real)(assert %s)" % to_smtlib(f, False))
+            parsed = SmtLibParser().get_script(StringIO(script)).get_last_formula()
+            self.assertEqual(parsed, f)
 
 
 if __name__ == "__main__":
